@@ -1,0 +1,38 @@
+spring:
+  application:
+    name: shimpyogi
+  profiles:
+    include: secret
+  datasource:
+    url: jdbc:mysql://localhost:3306/shimpyogil_back?serverTimezone=Asia/Seoul&characterEncoding=UTF-8
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  jpa:
+    hibernate:
+      ddl-auto: update
+    properties:
+      hibernate:
+        format_sql: true
+        show_sql: true
+  servlet:
+    multipart:
+      max-file-size: 10MB
+      max-request-size: 10MB
+
+external:
+  tmap:
+    app-key: ${TMAP_APP_KEY}
+  kakao:
+    rest-api-key: ${KAKAO_REST_API_KEY}
+  clova:
+    invoke-url: ${CLOVA_OCR_INVOKE_URL}
+    secret-key: ${CLOVA_OCR_SECRET_KEY}
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+    tags-sorter: alpha
+    operations-sorter: method
+  api-docs:
+    path: /v3/api-docs
