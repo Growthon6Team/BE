@@ -43,7 +43,7 @@ jobs:
           key: ${{ secrets.EC2_SSH_KEY }}
           script: |
             mkdir -p /home/ubuntu/app
-            pgrep -f "/home/ubuntu/app/[^*]+\.jar" | xargs -r kill -15 || true
+            ps -eo pid,comm | awk '$2=="java" {print $1}' | xargs -r kill -15 || true
             sleep 3
             nohup java -jar \
               -Dspring.profiles.active=prod \
