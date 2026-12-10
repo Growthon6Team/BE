@@ -29,3 +29,10 @@ external:
     invoke-url: ${CLOVA_OCR_INVOKE_URL}
     secret-key: ${CLOVA_OCR_SECRET_KEY}
 
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+    tags-sorter: alpha
+    operations-sorter: method
+  api-docs:
+    path: /v3/api-docs

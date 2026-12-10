@@ -1,0 +1,274 @@
+package com.growthon.shimpyogi.service;
+
+import com.growthon.shimpyogi.api.dto.RouteSearchResponse.RouteOptionDto;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.growthon.shimpyogi.api.dto.RouteSearchRequest;
+import com.growthon.shimpyogi.api.dto.RouteSearchResponse;
+import com.growthon.shimpyogi.api.dto.RouteSearchResponse.*;
+import com.growthon.shimpyogi.domain.history.RouteHistory;
+import com.growthon.shimpyogi.domain.history.RouteHistoryRepository;
+import com.growthon.shimpyogi.domain.shelter.Shelter;
+import com.growthon.shimpyogi.domain.shelter.ShelterRepository;
+import com.growthon.shimpyogi.external.ClovaOcrClient;
+import com.growthon.shimpyogi.external.KakaoLocalClient;
+import com.growthon.shimpyogi.external.TmapClient;
+import com.growthon.shimpyogi.global.error.BusinessException;
+import com.growthon.shimpyogi.global.error.ErrorCode;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+
+import java.math.BigDecimal;
+import java.util.*;
+import java.util.concurrent.CompletableFuture;
+
+@Service
+@RequiredArgsConstructor
+public class RouteSearchService {
+
+    private final TmapClient tmapClient;
+    private final ShelterRepository shelterRepository;
+    private final RouteHistoryRepository routeHistoryRepository;
+
+    public RouteSearchResponse searchRoutes(RouteSearchRequest req) {
+        if (!"WALK".equals(req.mode()) && !"TRANSIT".equals(req.mode())) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST, "이동 수단은 WALK 또는 TRANSIT만 가능합니다.");
+        }
+
+        List<RouteOptionDto> routes;
+        try {
+            if ("WALK".equals(req.mode())) {
+                routes = searchWalkRoutesParallel(req);
+            } else {
+                routes = searchTransitRoutes(req);
+            }
+        } catch (BusinessException e) {
+            saveHistory(req, 0, "ERROR");
+            throw e;
+        }
+
+        if (routes.isEmpty()) {
+            saveHistory(req, 0, "NOT_FOUND");
+            throw new BusinessException(ErrorCode.ROUTE_NOT_FOUND);
+        }
+
+        saveHistory(req, routes.size(), "SUCCESS");
+        return new RouteSearchResponse(req.mode(), routes);
+    }
+
+    private List<RouteOptionDto> searchWalkRoutesParallel(RouteSearchRequest req) {
+        CompletableFuture<RouteOptionDto> noStairsFuture = CompletableFuture.supplyAsync(() ->
+            buildWalkOption(req, "NO_STAIRS", "계단 피하는 길", "계단을 피해서 가요", "30", null)
+        );
+
+        CompletableFuture<RouteOptionDto> restStopFuture = CompletableFuture.supplyAsync(() -> {
+            Shelter midShelter = findBestMidpointShelter(req.startLat(), req.startLng(), req.destLat(), req.destLng());
+            if (midShelter == null) return null;
+            String passList = midShelter.getLongitude() + "," + midShelter.getLatitude();
+            return buildWalkOption(req, "REST_STOP", "쉬어가는 길", "쉬어갈 곳 1곳을 지나가요", "30", passList);
+        });
+
+        CompletableFuture<RouteOptionDto> mainRoadFuture = CompletableFuture.supplyAsync(() ->
+            buildWalkOption(req, "MAIN_ROAD", "큰길 우선인 길", "큰길을 우선해서 가요", "0", null)
+        );
+
+        CompletableFuture.allOf(noStairsFuture, restStopFuture, mainRoadFuture).join();
+
+        List<RouteOptionDto> raw = new ArrayList<>();
+        if (noStairsFuture.join() != null) raw.add(noStairsFuture.join());
+        if (restStopFuture.join() != null) raw.add(restStopFuture.join());
+        if (mainRoadFuture.join() != null) raw.add(mainRoadFuture.join());
+
+        return deduplicateRoutes(raw);
+    }
+
+    private RouteOptionDto buildWalkOption(RouteSearchRequest req, String criterion, String title,
+                                           String summary, String searchOption, String passList) {
+        JsonNode root = tmapClient.requestPedestrianRoute(
+            req.startLat(), req.startLng(), req.destLat(), req.destLng(), searchOption, passList
+        );
+        if (root == null || !root.has("features")) return null;
+
+        int totalDistance = 0;
+        int totalTime = 0;
+        List<LatLngDto> path = new ArrayList<>();
+        List<GuideDto> guides = new ArrayList<>();
+
+        for (JsonNode feature : root.get("features")) {
+            JsonNode props = feature.path("properties");
+            if (props.has("totalDistance")) {
+                totalDistance = props.path("totalDistance").asInt();
+                totalTime = props.path("totalTime").asInt();
+            }
+
+            JsonNode geometry = feature.path("geometry");
+            String geoType = geometry.path("type").asText();
+            JsonNode coords = geometry.path("coordinates");
+
+            if ("LineString".equals(geoType) && coords.isArray()) {
+                for (JsonNode pt : coords) {
+                    path.add(new LatLngDto(pt.get(1).asDouble(), pt.get(0).asDouble()));
+                }
+            } else if ("Point".equals(geoType) && props.has("description")) {
+                int turnType = props.path("turnType").asInt(0);
+                int dist = props.path("distance").asInt(0);
+                String desc = props.path("description").asText("");
+                if (!desc.isBlank()) {
+                    guides.add(new GuideDto(turnType, dist, desc));
+                }
+            }
+        }
+
+        List<ShelterDto> nearbyShelters = findSheltersAlongPath(path);
+        LegDto walkLeg = new LegDto(
+            "WALK", totalDistance, totalTime,
+            null, null, null, null, null, null,
+            path, guides, nearbyShelters
+        );
+
+        return new RouteOptionDto(
+            criterion, title, summary,
+            totalTime, totalDistance, totalTime,
+            0, nearbyShelters.size(), List.of(walkLeg)
+        );
+    }
+
+    private List<RouteOptionDto> searchTransitRoutes(RouteSearchRequest req) {
+        JsonNode root = tmapClient.requestTransitRoute(req.startLat(), req.startLng(), req.destLat(), req.destLng());
+        JsonNode itineraries = root.path("metaData").path("plan").path("itineraries");
+        if (!itineraries.isArray() || itineraries.isEmpty()) return List.of();
+
+        String[] criteria = {"NO_STAIRS", "REST_STOP", "MAIN_ROAD"};
+        String[] titles = {"계단 피하는 길", "쉬어가는 길", "큰길 우선인 길"};
+        List<RouteOptionDto> results = new ArrayList<>();
+
+        for (int i = 0; i < Math.min(3, itineraries.size()); i++) {
+            JsonNode it = itineraries.get(i);
+            int totalTime = it.path("totalTime").asInt();
+            int totalDistance = it.path("totalDistance").asInt();
+            int walkTime = it.path("totalWalkTime").asInt();
+            int transferCount = it.path("transferCount").asInt();
+
+            List<LegDto> legs = new ArrayList<>();
+            int totalShelters = 0;
+
+            for (JsonNode legNode : it.path("legs")) {
+                String mode = legNode.path("mode").asText("WALK");
+                int dist = legNode.path("distance").asInt();
+                int time = legNode.path("sectionTime").asInt();
+                List<LatLngDto> path = parseTransitLineString(legNode.path("passShape").path("linestring").asText(""));
+
+                if ("WALK".equals(mode)) {
+                    List<ShelterDto> shelters = findSheltersAlongPath(path);
+                    totalShelters += shelters.size();
+                    legs.add(new LegDto("WALK", dist, time, null, null, null, null, null, null, path, List.of(), shelters));
+                } else {
+                    String routeName = legNode.path("route").asText(null);
+                    String startStop = legNode.path("start").path("name").asText(null);
+                    String endStop = legNode.path("end").path("name").asText(null);
+                    int stationCount = legNode.path("passStopList").path("stations").size();
+                    legs.add(new LegDto(mode, dist, time, routeName, null, startStop, null, endStop, stationCount, path, List.of(), List.of()));
+                }
+            }
+
+            results.add(new RouteOptionDto(
+                criteria[i], titles[i],
+                "도보 " + Math.max(1, walkTime / 60) + "분 · 환승 " + transferCount + "회",
+                totalTime, totalDistance, walkTime, transferCount, totalShelters, legs
+            ));
+        }
+        return results;
+    }
+
+    private Shelter findBestMidpointShelter(double startLat, double startLng, double destLat, double destLng) {
+        double midLat = (startLat + destLat) / 2.0;
+        double midLng = (startLng + destLng) / 2.0;
+        double totalDist = haversineMeters(startLat, startLng, destLat, destLng);
+
+        double searchRadius = Math.max(150.0, Math.min(600.0, totalDist * 0.35));
+        double latDelta = searchRadius / 111000.0;
+        double lngDelta = searchRadius / (111000.0 * Math.cos(Math.toRadians(midLat)));
+
+        List<Shelter> candidates = shelterRepository.findNearbyShelters(
+            midLat, midLng,
+            midLat - latDelta, midLat + latDelta,
+            midLng - lngDelta, midLng + lngDelta,
+            searchRadius, 5
+        );
+
+        return candidates.stream()
+            .min(Comparator.comparingInt(s -> "BENCH".equals(s.getShelterType()) ? 0 : 1))
+            .orElse(null);
+    }
+
+    private List<ShelterDto> findSheltersAlongPath(List<LatLngDto> path) {
+        if (path.isEmpty()) return List.of();
+        Map<Long, ShelterDto> unique = new LinkedHashMap<>();
+
+        int step = Math.max(1, path.size() / 8);
+        for (int i = 0; i < path.size(); i += step) {
+            LatLngDto pt = path.get(i);
+            double radius = 60.0;
+            double dLat = radius / 111000.0;
+            double dLng = radius / (111000.0 * Math.cos(Math.toRadians(pt.lat())));
+
+            List<Shelter> found = shelterRepository.findNearbyShelters(
+                pt.lat(), pt.lng(),
+                pt.lat() - dLat, pt.lat() + dLat,
+                pt.lng() - dLng, pt.lng() + dLng,
+                radius, 3
+            );
+            for (Shelter s : found) {
+                unique.putIfAbsent(s.getId(), new ShelterDto(
+                    s.getId(), s.getShelterType(), s.getName(),
+                    s.getLatitude().doubleValue(), s.getLongitude().doubleValue(),
+                    s.getOperatingHours()
+                ));
+            }
+        }
+        return new ArrayList<>(unique.values());
+    }
+
+    private List<LatLngDto> parseTransitLineString(String linestring) {
+        if (linestring == null || linestring.isBlank()) return List.of();
+        List<LatLngDto> list = new ArrayList<>();
+        for (String pair : linestring.split(" ")) {
+            String[] xy = pair.split(",");
+            if (xy.length == 2) {
+                list.add(new LatLngDto(Double.parseDouble(xy[1]), Double.parseDouble(xy[0])));
+            }
+        }
+        return list;
+    }
+
+    private List<RouteOptionDto> deduplicateRoutes(List<RouteOptionDto> routes) {
+        Set<String> seen = new HashSet<>();
+        List<RouteOptionDto> result = new ArrayList<>();
+        for (RouteOptionDto r : routes) {
+            String sig = r.totalDistance() + "_" + r.totalTime() + "_" + r.legs().size();
+            if (seen.add(sig)) result.add(r);
+        }
+        return result;
+    }
+
+    private void saveHistory(RouteSearchRequest req, int count, String status) {
+        routeHistoryRepository.save(RouteHistory.builder()
+            .transportMode(req.mode())
+            .startLat(BigDecimal.valueOf(req.startLat()))
+            .startLng(BigDecimal.valueOf(req.startLng()))
+            .destLat(BigDecimal.valueOf(req.destLat()))
+            .destLng(BigDecimal.valueOf(req.destLng()))
+            .routeCount(count)
+            .status(status)
+            .build());
+    }
+
+    private double haversineMeters(double lat1, double lng1, double lat2, double lng2) {
+        double r = 6371000.0;
+        double dLat = Math.toRadians(lat2 - lat1);
+        double dLng = Math.toRadians(lng2 - lng1);
+        double a = Math.sin(dLat / 2) * Math.sin(dLat / 2)
+            + Math.cos(Math.toRadians(lat1)) * Math.cos(Math.toRadians(lat2))
+            * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+        return 2 * r * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+}
