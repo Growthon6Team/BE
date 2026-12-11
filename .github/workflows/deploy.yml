@@ -23,6 +23,7 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew clean bootJar -x test
+          rm -f build/libs/*-plain.jar
 
       - name: Copy JAR to EC2
         uses: appleboy/scp-action@v0.1.7
@@ -42,8 +43,11 @@ jobs:
           key: ${{ secrets.EC2_SSH_KEY }}
           script: |
             mkdir -p /home/ubuntu/app
-            pkill -f 'shimpyogi.*\.jar' || true
-            sleep 3
+            PID=$(pgrep -f 'java -jar.*shimpyogi' || true)
+            if [ -n "$PID" ]; then
+              kill -15 "$PID" || true
+              sleep 3
+            fi
             nohup java -jar \
               -Dspring.profiles.active=prod \
               -DRDS_ENDPOINT=${{ secrets.RDS_ENDPOINT }} \
@@ -54,4 +58,3 @@ jobs:
               -DCLOVA_OCR_INVOKE_URL=${{ secrets.CLOVA_OCR_INVOKE_URL }} \
               -DCLOVA_OCR_SECRET_KEY=${{ secrets.CLOVA_OCR_SECRET_KEY }} \
               /home/ubuntu/app/*-SNAPSHOT.jar > /home/ubuntu/app/app.log 2>&1 < /dev/null &
-            
