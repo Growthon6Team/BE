@@ -54,4 +54,4 @@ jobs:
               -DCLOVA_OCR_INVOKE_URL=${{ secrets.CLOVA_OCR_INVOKE_URL }} \
               -DCLOVA_OCR_SECRET_KEY=${{ secrets.CLOVA_OCR_SECRET_KEY }} \
               /home/ubuntu/app/*-SNAPSHOT.jar > /home/ubuntu/app/app.log 2>&1 < /dev/null &
-
+            
