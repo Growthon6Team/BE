@@ -23,15 +23,14 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew clean bootJar -x test
-          rm -f build/libs/*-plain.jar
 
       - name: Copy JAR to EC2
         uses: appleboy/scp-action@v0.1.7
         with:
           host: ${{ secrets.EC2_HOST }}
-          username: ${{ secrets.EC2_USER }}
+          username: ubuntu
           key: ${{ secrets.EC2_SSH_KEY }}
-          source: "shimpyogi/build/libs/*.jar"
+          source: "shimpyogi/build/libs/*-SNAPSHOT.jar"
           target: "/home/ubuntu/app"
           strip_components: 3
 
@@ -39,11 +38,11 @@ jobs:
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.EC2_HOST }}
-          username: ${{ secrets.EC2_USER }}
+          username: ubuntu
           key: ${{ secrets.EC2_SSH_KEY }}
           script: |
             mkdir -p /home/ubuntu/app
-            ps -eo pid,comm | awk '$2=="java" {print $1}' | xargs -r kill -15 || true
+            pkill -f 'shimpyogi.*\.jar' || true
             sleep 3
             nohup java -jar \
               -Dspring.profiles.active=prod \
@@ -54,4 +53,5 @@ jobs:
               -DKAKAO_REST_API_KEY=${{ secrets.KAKAO_REST_API_KEY }} \
               -DCLOVA_OCR_INVOKE_URL=${{ secrets.CLOVA_OCR_INVOKE_URL }} \
               -DCLOVA_OCR_SECRET_KEY=${{ secrets.CLOVA_OCR_SECRET_KEY }} \
-              /home/ubuntu/app/*.jar > /home/ubuntu/app/app.log 2>&1 < /dev/null &
+              /home/ubuntu/app/*-SNAPSHOT.jar > /home/ubuntu/app/app.log 2>&1 < /dev/null &
+
