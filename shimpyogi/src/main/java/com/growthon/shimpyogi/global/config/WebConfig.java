@@ -13,7 +13,8 @@ public class WebConfig implements WebMvcConfigurer {
             .allowedOrigins(
                 "http://localhost:5173",
                 "http://localhost:3000",
-                "https://dongju1231.github.io"
+                "https://dongju1231.github.io",
+                "https://shimpyogil-api.duckdns.org"
             )
             .allowedMethods("GET", "POST", "OPTIONS")
             .allowedHeaders("*")
