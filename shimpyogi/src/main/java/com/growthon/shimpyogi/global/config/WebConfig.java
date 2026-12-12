@@ -9,14 +9,9 @@ public class WebConfig implements WebMvcConfigurer {
 
     @Override
     public void addCorsMappings(CorsRegistry registry) {
-        registry.addMapping("/api/**")
-            .allowedOrigins(
-                "http://localhost:5173",
-                "http://localhost:3000",
-                "https://dongju1231.github.io",
-                "https://shimpyogil-api.duckdns.org"
-            )
-            .allowedMethods("GET", "POST", "OPTIONS")
+        registry.addMapping("/**")
+            .allowedOriginPatterns("*")
+            .allowedMethods("GET", "POST", "PUT", "DELETE", "OPTIONS")
             .allowedHeaders("*")
             .maxAge(3600);
     }
