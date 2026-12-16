@@ -15,6 +15,7 @@ import com.growthon.shimpyogi.external.TmapClient;
 import com.growthon.shimpyogi.global.error.BusinessException;
 import com.growthon.shimpyogi.global.error.ErrorCode;
 import lombok.RequiredArgsConstructor;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -28,6 +29,11 @@ public class RouteSearchService {
     private final TmapClient tmapClient;
     private final ShelterRepository shelterRepository;
     private final RouteHistoryRepository routeHistoryRepository;
+    @Cacheable(
+        value = "routeCache",
+        key = "#p0.mode() + ':' + T(Math).round(#p0.startLat() * 10000) + ':' + T(Math).round(#p0.startLng() * 10000) + ':' + T(Math).round(#p0.destLat() * 10000) + ':' + T(Math).round(#p0.destLng() * 10000)"
+    )
+
 
     public RouteSearchResponse searchRoutes(RouteSearchRequest req) {
         if (!"WALK".equals(req.mode()) && !"TRANSIT".equals(req.mode())) {
