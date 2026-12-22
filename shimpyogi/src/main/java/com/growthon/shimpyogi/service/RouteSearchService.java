@@ -125,6 +125,7 @@ public class RouteSearchService {
             "WALK", totalDistance, totalTime,
             null, null, null, null, List.of(),
             null, null, null, null, null,
+            List.of(), // stops: 도보 구간은 빈 배열
             path, guides, nearbyShelters
         );
 
@@ -167,6 +168,7 @@ public class RouteSearchService {
                         "WALK", dist, time,
                         null, null, null, null, List.of(),
                         null, null, null, null, null,
+                        List.of(), // stops: 도보 구간은 빈 배열
                         path, List.of(), shelters
                     ));
                 } else {
@@ -176,11 +178,20 @@ public class RouteSearchService {
                     List<String> otherBusNames = extractOtherBusNames(mode, legNode, routeName);
                     String startStop = legNode.path("start").path("name").asText(null);
                     String endStop = legNode.path("end").path("name").asText(null);
-                    int stationCount = legNode.path("passStopList").path("stations").size();
+
+                    // passStopList.stationList 파싱 (도보/정보 없으면 [])
+                    List<StopDto> stops = ("BUS".equals(mode) || "SUBWAY".equals(mode))
+                        ? parseStops(legNode)
+                        : List.of();
+
+                    // stationList 기준 정거장 수 계산
+                    Integer stationCount = stops.isEmpty() ? null : stops.size();
+
                     legs.add(new LegDto(
                         mode, dist, time,
                         routeName, routeType, colorPair.color(), colorPair.textColor(), otherBusNames,
                         null, startStop, null, endStop, stationCount,
+                        stops,
                         path, List.of(), List.of()
                     ));
                 }
@@ -193,6 +204,36 @@ public class RouteSearchService {
             ));
         }
         return results;
+    }
+
+    private List<StopDto> parseStops(JsonNode legNode) {
+        JsonNode stationList = legNode.path("passStopList").path("stationList");
+        if (!stationList.isArray() || stationList.isEmpty()) {
+            return List.of();
+        }
+
+        List<StopDto> stops = new ArrayList<>();
+        int fallbackIndex = 0;
+        for (JsonNode st : stationList) {
+            String latStr = st.path("lat").asText("").trim();
+            String lonStr = st.path("lon").asText("").trim();
+            if (latStr.isEmpty() || lonStr.isEmpty()) {
+                continue;
+            }
+            try {
+                int index = st.hasNonNull("index") ? st.path("index").asInt(fallbackIndex) : fallbackIndex;
+                String id = st.path("stationID").asText(null);
+                String name = st.path("stationName").asText("");
+                double lat = Double.parseDouble(latStr);
+                double lng = Double.parseDouble(lonStr);
+
+                stops.add(new StopDto(index, id, name, lat, lng));
+                fallbackIndex++;
+            } catch (NumberFormatException ignored) {
+                // 좌표가 숫자로 변환되지 않는 항목은 제외
+            }
+        }
+        return stops;
     }
 
     private Integer extractRouteType(JsonNode legNode) {
