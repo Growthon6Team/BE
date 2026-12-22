@@ -207,7 +207,11 @@ public class RouteSearchService {
     }
 
     private List<StopDto> parseStops(JsonNode legNode) {
-        JsonNode stationList = legNode.path("passStopList").path("stationList");
+        JsonNode passStopList = legNode.path("passStopList");
+        JsonNode stationList = passStopList.path("stationList");
+        if (!stationList.isArray() || stationList.isEmpty()) {
+            stationList = passStopList.path("stations");
+        }
         if (!stationList.isArray() || stationList.isEmpty()) {
             return List.of();
         }
@@ -217,6 +221,9 @@ public class RouteSearchService {
         for (JsonNode st : stationList) {
             String latStr = st.path("lat").asText("").trim();
             String lonStr = st.path("lon").asText("").trim();
+            if (lonStr.isEmpty()) {
+                lonStr = st.path("lng").asText("").trim();
+            }
             if (latStr.isEmpty() || lonStr.isEmpty()) {
                 continue;
             }
