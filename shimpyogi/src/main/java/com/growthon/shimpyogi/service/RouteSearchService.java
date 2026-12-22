@@ -123,7 +123,8 @@ public class RouteSearchService {
         List<ShelterDto> nearbyShelters = findSheltersAlongPath(path);
         LegDto walkLeg = new LegDto(
             "WALK", totalDistance, totalTime,
-            null, List.of(), null, null, null, null, null,
+            null, null, null, null, List.of(),
+            null, null, null, null, null,
             path, guides, nearbyShelters
         );
 
@@ -164,18 +165,22 @@ public class RouteSearchService {
                     totalShelters += shelters.size();
                     legs.add(new LegDto(
                         "WALK", dist, time,
-                        null, List.of(), null, null, null, null, null,
+                        null, null, null, null, List.of(),
+                        null, null, null, null, null,
                         path, List.of(), shelters
                     ));
                 } else {
                     String routeName = legNode.path("route").asText(null);
+                    Integer routeType = extractRouteType(legNode);
+                    TransitColorMapper.ColorPair colorPair = TransitColorMapper.resolve(mode, routeType, routeName);
                     List<String> otherBusNames = extractOtherBusNames(mode, legNode, routeName);
                     String startStop = legNode.path("start").path("name").asText(null);
                     String endStop = legNode.path("end").path("name").asText(null);
                     int stationCount = legNode.path("passStopList").path("stations").size();
                     legs.add(new LegDto(
                         mode, dist, time,
-                        routeName, otherBusNames, null, startStop, null, endStop, stationCount,
+                        routeName, routeType, colorPair.color(), colorPair.textColor(), otherBusNames,
+                        null, startStop, null, endStop, stationCount,
                         path, List.of(), List.of()
                     ));
                 }
@@ -188,6 +193,21 @@ public class RouteSearchService {
             ));
         }
         return results;
+    }
+
+    private Integer extractRouteType(JsonNode legNode) {
+        JsonNode typeNode = legNode.get("type");
+        if (typeNode == null || typeNode.isNull()) {
+            return null;
+        }
+        if (typeNode.isInt()) {
+            return typeNode.asInt();
+        }
+        try {
+            return Integer.parseInt(typeNode.asText().trim());
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     private List<String> extractOtherBusNames(String mode, JsonNode legNode, String routeName) {
