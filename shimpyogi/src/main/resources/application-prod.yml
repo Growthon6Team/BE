@@ -24,6 +24,8 @@ external:
   clova:
     invoke-url: ${CLOVA_OCR_INVOKE_URL}
     secret-key: ${CLOVA_OCR_SECRET_KEY}
+  public-data:
+    service-key: ${PUBLIC_DATA_SERVICE_KEY}
 
 springdoc:
   swagger-ui:

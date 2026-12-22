@@ -54,4 +54,5 @@ jobs:
               -DKAKAO_REST_API_KEY=${{ secrets.KAKAO_REST_API_KEY }} \
               -DCLOVA_OCR_INVOKE_URL=${{ secrets.CLOVA_OCR_INVOKE_URL }} \
               -DCLOVA_OCR_SECRET_KEY=${{ secrets.CLOVA_OCR_SECRET_KEY }} \
+              -DPUBLIC_DATA_SERVICE_KEY=${{ secrets.PUBLIC_DATA_SERVICE_KEY }} \
               /home/ubuntu/app/*-SNAPSHOT.jar > /home/ubuntu/app/app.log 2>&1 < /dev/null &
