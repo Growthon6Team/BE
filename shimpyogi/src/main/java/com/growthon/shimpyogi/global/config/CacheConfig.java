@@ -29,9 +29,13 @@ public class CacheConfig {
             "busArrivalCache",
             Caffeine.newBuilder().maximumSize(500).expireAfterWrite(30, TimeUnit.SECONDS).build()
         );
+        CaffeineCache subwayArrivalCache = new CaffeineCache(
+            "subwayArrivalCache",
+            Caffeine.newBuilder().maximumSize(500).expireAfterWrite(30, TimeUnit.SECONDS).build()
+        );
 
         SimpleCacheManager manager = new SimpleCacheManager();
-        manager.setCaches(List.of(routeCache, busStationCache, busArrivalCache));
+        manager.setCaches(List.of(routeCache, busStationCache, busArrivalCache, subwayArrivalCache));
         return manager;
     }
 }

@@ -30,6 +30,8 @@ external:
     secret-key: ${CLOVA_OCR_SECRET_KEY}
   public-data:
       service-key: ${PUBLIC_DATA_SERVICE_KEY}
+  seoul-subway:
+      api-key: ${SEOUL_SUBWAY_API_KEY}
 
 springdoc:
   swagger-ui:
