@@ -43,11 +43,8 @@ jobs:
           key: ${{ secrets.EC2_SSH_KEY }}
           script: |
             mkdir -p /home/ubuntu/app
-            PID=$(pgrep -f 'java -jar.*shimpyogi' || true)
-            if [ -n "$PID" ]; then
-              kill -15 "$PID" || true
-              sleep 3
-            fi
+            sudo fuser -k 8080/tcp || true
+            sleep 3
             nohup java -jar \
               -Dspring.profiles.active=prod \
               -DRDS_ENDPOINT=${{ secrets.RDS_ENDPOINT }} \
