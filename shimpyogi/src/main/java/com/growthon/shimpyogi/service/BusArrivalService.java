@@ -36,16 +36,25 @@ public class BusArrivalService {
             return new BusArrivalResponse(matched.arsId(), matched.stationName(), all);
         }
 
-        Map<String, RawBusArrival> byNormalizedNumber = new LinkedHashMap<>();
+        Map<String, RawBusArrival> exactMap = new LinkedHashMap<>();
+        Map<String, RawBusArrival> regionStrippedMap = new LinkedHashMap<>();
         for (RawBusArrival r : rawArrivals) {
-            byNormalizedNumber.putIfAbsent(normalizeBusNumber(r.rtNm()), r);
+            String normalized = normalizeBusNumber(r.rtNm());
+            exactMap.putIfAbsent(normalized, r);
+            if (!normalized.contains("예약")) {
+                String base = normalized.replaceFirst("(?<=[0-9A-Z])[가-힣]+$", "");
+                regionStrippedMap.putIfAbsent(base, r);
+            }
         }
 
         List<BusArrivalItemDto> filtered = new ArrayList<>();
         for (String reqName : busNames) {
             if (reqName == null || reqName.isBlank()) continue;
-            String normalized = normalizeBusNumber(reqName);
-            RawBusArrival hit = byNormalizedNumber.get(normalized);
+            String target = normalizeBusNumber(reqName);
+            RawBusArrival hit = exactMap.get(target);
+            if (hit == null && !target.contains("예약")) {
+                hit = regionStrippedMap.get(target);
+            }
             if (hit != null) {
                 filtered.add(new BusArrivalItemDto(
                     reqName.trim(), hit.rtNm(), true,
@@ -54,7 +63,7 @@ public class BusArrivalService {
                 ));
             } else {
                 filtered.add(new BusArrivalItemDto(
-                    reqName.trim(), normalized, false,
+                    reqName.trim(), target, false,
                     null, null, null, false, false, null
                 ));
             }
