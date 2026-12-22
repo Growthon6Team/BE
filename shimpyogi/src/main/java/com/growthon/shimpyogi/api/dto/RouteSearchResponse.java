@@ -23,6 +23,7 @@ public record RouteSearchResponse(
         int distance,
         int time,
         String routeName,
+        List<String> otherBusNames,
         String direction,
         String startStopName,
         String platform,

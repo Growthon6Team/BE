@@ -1,6 +1,5 @@
 package com.growthon.shimpyogi.service;
 
-import com.growthon.shimpyogi.api.dto.RouteSearchResponse.RouteOptionDto;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.growthon.shimpyogi.api.dto.RouteSearchRequest;
 import com.growthon.shimpyogi.api.dto.RouteSearchResponse;
@@ -9,8 +8,6 @@ import com.growthon.shimpyogi.domain.history.RouteHistory;
 import com.growthon.shimpyogi.domain.history.RouteHistoryRepository;
 import com.growthon.shimpyogi.domain.shelter.Shelter;
 import com.growthon.shimpyogi.domain.shelter.ShelterRepository;
-import com.growthon.shimpyogi.external.ClovaOcrClient;
-import com.growthon.shimpyogi.external.KakaoLocalClient;
 import com.growthon.shimpyogi.external.TmapClient;
 import com.growthon.shimpyogi.global.error.BusinessException;
 import com.growthon.shimpyogi.global.error.ErrorCode;
@@ -29,12 +26,11 @@ public class RouteSearchService {
     private final TmapClient tmapClient;
     private final ShelterRepository shelterRepository;
     private final RouteHistoryRepository routeHistoryRepository;
+
     @Cacheable(
         value = "routeCache",
         key = "#p0.mode() + ':' + T(Math).round(#p0.startLat() * 10000) + ':' + T(Math).round(#p0.startLng() * 10000) + ':' + T(Math).round(#p0.destLat() * 10000) + ':' + T(Math).round(#p0.destLng() * 10000)"
     )
-
-
     public RouteSearchResponse searchRoutes(RouteSearchRequest req) {
         if (!"WALK".equals(req.mode()) && !"TRANSIT".equals(req.mode())) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST, "이동 수단은 WALK 또는 TRANSIT만 가능합니다.");
@@ -127,7 +123,7 @@ public class RouteSearchService {
         List<ShelterDto> nearbyShelters = findSheltersAlongPath(path);
         LegDto walkLeg = new LegDto(
             "WALK", totalDistance, totalTime,
-            null, null, null, null, null, null,
+            null, List.of(), null, null, null, null, null,
             path, guides, nearbyShelters
         );
 
@@ -166,13 +162,22 @@ public class RouteSearchService {
                 if ("WALK".equals(mode)) {
                     List<ShelterDto> shelters = findSheltersAlongPath(path);
                     totalShelters += shelters.size();
-                    legs.add(new LegDto("WALK", dist, time, null, null, null, null, null, null, path, List.of(), shelters));
+                    legs.add(new LegDto(
+                        "WALK", dist, time,
+                        null, List.of(), null, null, null, null, null,
+                        path, List.of(), shelters
+                    ));
                 } else {
                     String routeName = legNode.path("route").asText(null);
+                    List<String> otherBusNames = extractOtherBusNames(mode, legNode, routeName);
                     String startStop = legNode.path("start").path("name").asText(null);
                     String endStop = legNode.path("end").path("name").asText(null);
                     int stationCount = legNode.path("passStopList").path("stations").size();
-                    legs.add(new LegDto(mode, dist, time, routeName, null, startStop, null, endStop, stationCount, path, List.of(), List.of()));
+                    legs.add(new LegDto(
+                        mode, dist, time,
+                        routeName, otherBusNames, null, startStop, null, endStop, stationCount,
+                        path, List.of(), List.of()
+                    ));
                 }
             }
 
@@ -183,6 +188,33 @@ public class RouteSearchService {
             ));
         }
         return results;
+    }
+
+    private List<String> extractOtherBusNames(String mode, JsonNode legNode, String routeName) {
+        if (!"BUS".equals(mode)) {
+            return List.of();
+        }
+
+        JsonNode laneArray = legNode.path("Lane");
+        if (!laneArray.isArray()) {
+            laneArray = legNode.path("lane");
+        }
+        if (!laneArray.isArray() || laneArray.isEmpty()) {
+            return List.of();
+        }
+
+        String primary = (routeName == null) ? "" : routeName.trim();
+        Set<String> others = new LinkedHashSet<>();
+        for (JsonNode lane : laneArray) {
+            String candidate = lane.path("route").asText("").trim();
+            if (candidate.isEmpty()) {
+                candidate = lane.path("name").asText("").trim();
+            }
+            if (!candidate.isEmpty() && !candidate.equals(primary)) {
+                others.add(candidate);
+            }
+        }
+        return new ArrayList<>(others);
     }
 
     private Shelter findBestMidpointShelter(double startLat, double startLng, double destLat, double destLng) {
@@ -238,6 +270,7 @@ public class RouteSearchService {
         if (linestring == null || linestring.isBlank()) return List.of();
         List<LatLngDto> list = new ArrayList<>();
         for (String pair : linestring.split(" ")) {
+            if (pair.isBlank()) continue;
             String[] xy = pair.split(",");
             if (xy.length == 2) {
                 list.add(new LatLngDto(Double.parseDouble(xy[1]), Double.parseDouble(xy[0])));
