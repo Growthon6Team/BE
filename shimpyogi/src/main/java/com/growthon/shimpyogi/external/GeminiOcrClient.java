@@ -29,11 +29,11 @@ public class GeminiOcrClient {
     public GeminiOcrClient(
         ObjectMapper objectMapper,
         @Value("${external.gemini.api-key:}") String apiKey,
-        @Value("${external.gemini.model:gemini-2.5-flash}") String model
+        @Value("${external.gemini.model:gemini-3.5-flash-lite}") String model
     ) {
         this.objectMapper = objectMapper;
         this.apiKey = (apiKey == null) ? "" : apiKey.trim();
-        this.model = (model == null || model.isBlank()) ? "gemini-2.5-flash" : model.trim();
+        this.model = (model == null || model.isBlank()) ? "gemini-3.5-flash-lite" : model.trim();
 
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(Duration.ofSeconds(3));
