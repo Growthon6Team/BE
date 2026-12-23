@@ -404,7 +404,7 @@ public class RouteSearchService {
             midLat, midLng,
             midLat - latDelta, midLat + latDelta,
             midLng - lngDelta, midLng + lngDelta,
-            searchRadius, 5
+            searchRadius, 20
         );
 
         return candidates.stream()
@@ -419,7 +419,7 @@ public class RouteSearchService {
         int step = Math.max(1, path.size() / 8);
         for (int i = 0; i < path.size(); i += step) {
             LatLngDto pt = path.get(i);
-            double radius = 60.0;
+            double radius = 150.0;
             double dLat = radius / 111000.0;
             double dLng = radius / (111000.0 * Math.cos(Math.toRadians(pt.lat())));
 
