@@ -16,6 +16,7 @@ public final class TransitColorMapper {
 
     // 서울 버스 유형 코드(TMAP BUS type) -> HEX
     private static final Map<Integer, String> BUS_TYPE_COLORS = Map.ofEntries(
+        Map.entry(1, "#33CC99"),  // 일반 (경기도)
         Map.entry(3, "#53B332"),  // 마을
         Map.entry(11, "#0068B7"), // 간선
         Map.entry(12, "#53B332"), // 지선
