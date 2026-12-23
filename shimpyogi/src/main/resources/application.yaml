@@ -32,6 +32,9 @@ external:
       service-key: ${PUBLIC_DATA_SERVICE_KEY}
   seoul-subway:
       api-key: ${SEOUL_SUBWAY_API_KEY}
+  gemini:
+      api-key: ${GEMINI_API_KEY}
+      model: ${GEMINI_MODEL:gemini-2.5-flash}
 
 springdoc:
   swagger-ui:
