@@ -7,10 +7,14 @@ import com.growthon.shimpyogi.global.error.ErrorCode;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -19,12 +23,20 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class TmapClient {
 
+    private static final ZoneId KST = ZoneId.of("Asia/Seoul");
+    private static final DateTimeFormatter SEARCH_DTTM_FORMATTER = DateTimeFormatter.ofPattern("yyyyMMddHHmm");
+
     private final RestClient defaultRestClient;
     private final TmapQuotaGuard quotaGuard;
 
     @Value("${external.tmap.app-key}")
     private String tmapAppKey;
 
+    @Cacheable(
+        value = "routeCache",
+        key = "'WALK:' + T(Math).round(#p0 * 10000) + ':' + T(Math).round(#p1 * 10000) + ':' + T(Math).round(#p2 * 10000) + ':' + T(Math).round(#p3 * 10000) + ':' + #p4 + ':' + (#p5 == null ? '' : #p5)",
+        unless = "#result == null"
+    )
     public JsonNode requestPedestrianRoute(double startLat, double startLng,
                                            double destLat, double destLng,
                                            String searchOption, String passList) {
@@ -58,19 +70,26 @@ public class TmapClient {
         }
     }
 
+    @Cacheable(
+        value = "routeCache",
+        key = "'TRANSIT:' + T(Math).round(#p0 * 10000) + ':' + T(Math).round(#p1 * 10000) + ':' + T(Math).round(#p2 * 10000) + ':' + T(Math).round(#p3 * 10000)",
+        unless = "#result == null"
+    )
     public JsonNode requestTransitRoute(double startLat, double startLng,
                                         double destLat, double destLng) {
         quotaGuard.checkAndIncrement();
 
-        Map<String, Object> body = Map.of(
-            "startX", String.valueOf(startLng),
-            "startY", String.valueOf(startLat),
-            "endX", String.valueOf(destLng),
-            "endY", String.valueOf(destLat),
-            "count", 3,
-            "lang", 0,
-            "format", "json"
-        );
+        String searchDttm = ZonedDateTime.now(KST).format(SEARCH_DTTM_FORMATTER);
+
+        Map<String, Object> body = new HashMap<>();
+        body.put("startX", String.valueOf(startLng));
+        body.put("startY", String.valueOf(startLat));
+        body.put("endX", String.valueOf(destLng));
+        body.put("endY", String.valueOf(destLat));
+        body.put("count", 8);
+        body.put("lang", 0);
+        body.put("format", "json");
+        body.put("searchDttm", searchDttm);
 
         try {
             return defaultRestClient.post()

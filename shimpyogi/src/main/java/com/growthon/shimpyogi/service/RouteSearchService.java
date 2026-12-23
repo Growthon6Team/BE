@@ -1,7 +1,8 @@
 package com.growthon.shimpyogi.service;
 
-import com.growthon.shimpyogi.api.dto.RouteSearchResponse.RouteOptionDto;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.growthon.shimpyogi.api.dto.BusArrivalResponse;
+import com.growthon.shimpyogi.api.dto.BusArrivalResponse.BusArrivalItemDto;
 import com.growthon.shimpyogi.api.dto.RouteSearchRequest;
 import com.growthon.shimpyogi.api.dto.RouteSearchResponse;
 import com.growthon.shimpyogi.api.dto.RouteSearchResponse.*;
@@ -9,25 +10,29 @@ import com.growthon.shimpyogi.domain.history.RouteHistory;
 import com.growthon.shimpyogi.domain.history.RouteHistoryRepository;
 import com.growthon.shimpyogi.domain.shelter.Shelter;
 import com.growthon.shimpyogi.domain.shelter.ShelterRepository;
-import com.growthon.shimpyogi.external.ClovaOcrClient;
-import com.growthon.shimpyogi.external.KakaoLocalClient;
 import com.growthon.shimpyogi.external.TmapClient;
 import com.growthon.shimpyogi.global.error.BusinessException;
 import com.growthon.shimpyogi.global.error.ErrorCode;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class RouteSearchService {
 
+    private static final String[] TRANSIT_CRITERIA = {"NO_STAIRS", "REST_STOP", "MAIN_ROAD"};
+    private static final String[] TRANSIT_TITLES = {"계단 피하는 길", "쉬어가는 길", "큰길 우선인 길"};
+
     private final TmapClient tmapClient;
     private final ShelterRepository shelterRepository;
     private final RouteHistoryRepository routeHistoryRepository;
+    private final BusArrivalService busArrivalService;
 
     public RouteSearchResponse searchRoutes(RouteSearchRequest req) {
         if (!"WALK".equals(req.mode()) && !"TRANSIT".equals(req.mode())) {
@@ -121,7 +126,9 @@ public class RouteSearchService {
         List<ShelterDto> nearbyShelters = findSheltersAlongPath(path);
         LegDto walkLeg = new LegDto(
             "WALK", totalDistance, totalTime,
-            null, null, null, null, null, null,
+            null, null, null, null, List.of(),
+            null, null, null, null, null,
+            List.of(),
             path, guides, nearbyShelters
         );
 
@@ -137,11 +144,14 @@ public class RouteSearchService {
         JsonNode itineraries = root.path("metaData").path("plan").path("itineraries");
         if (!itineraries.isArray() || itineraries.isEmpty()) return List.of();
 
-        String[] criteria = {"NO_STAIRS", "REST_STOP", "MAIN_ROAD"};
-        String[] titles = {"계단 피하는 길", "쉬어가는 길", "큰길 우선인 길"};
-        List<RouteOptionDto> results = new ArrayList<>();
+        List<RouteOptionDto> activeRoutes = new ArrayList<>();
+        List<RouteOptionDto> fallbackRoutes = new ArrayList<>();
 
-        for (int i = 0; i < Math.min(3, itineraries.size()); i++) {
+        for (int i = 0; i < itineraries.size(); i++) {
+            if (activeRoutes.size() >= 3) {
+                break;
+            }
+
             JsonNode it = itineraries.get(i);
             int totalTime = it.path("totalTime").asInt();
             int totalDistance = it.path("totalDistance").asInt();
@@ -150,6 +160,7 @@ public class RouteSearchService {
 
             List<LegDto> legs = new ArrayList<>();
             int totalShelters = 0;
+            boolean hasSuspendedBusLeg = false;
 
             for (JsonNode legNode : it.path("legs")) {
                 String mode = legNode.path("mode").asText("WALK");
@@ -160,23 +171,224 @@ public class RouteSearchService {
                 if ("WALK".equals(mode)) {
                     List<ShelterDto> shelters = findSheltersAlongPath(path);
                     totalShelters += shelters.size();
-                    legs.add(new LegDto("WALK", dist, time, null, null, null, null, null, null, path, List.of(), shelters));
+                    legs.add(new LegDto(
+                        "WALK", dist, time,
+                        null, null, null, null, List.of(),
+                        null, null, null, null, null,
+                        List.of(),
+                        path, List.of(), shelters
+                    ));
                 } else {
                     String routeName = legNode.path("route").asText(null);
+                    Integer routeType = extractRouteType(legNode);
+                    List<String> otherBusNames = extractOtherBusNames(mode, legNode, routeName);
                     String startStop = legNode.path("start").path("name").asText(null);
                     String endStop = legNode.path("end").path("name").asText(null);
-                    int stationCount = legNode.path("passStopList").path("stations").size();
-                    legs.add(new LegDto(mode, dist, time, routeName, null, startStop, null, endStop, stationCount, path, List.of(), List.of()));
+
+                    List<StopDto> stops = ("BUS".equals(mode) || "SUBWAY".equals(mode))
+                        ? parseStops(legNode)
+                        : List.of();
+                    Integer stationCount = stops.isEmpty() ? null : stops.size();
+
+                    if ("BUS".equals(mode) && routeName != null && !routeName.isBlank()) {
+                        BusFilterResult filterResult = filterSuspendedBuses(
+                            startStop, legNode, stops, path, routeName, otherBusNames
+                        );
+                        if (filterResult.allSuspended()) {
+                            hasSuspendedBusLeg = true;
+                        } else {
+                            routeName = filterResult.primaryBus();
+                            otherBusNames = filterResult.otherBuses();
+                        }
+                    }
+
+                    TransitColorMapper.ColorPair colorPair = TransitColorMapper.resolve(mode, routeType, routeName);
+
+                    legs.add(new LegDto(
+                        mode, dist, time,
+                        routeName, routeType, colorPair.color(), colorPair.textColor(), otherBusNames,
+                        null, startStop, null, endStop, stationCount,
+                        stops,
+                        path, List.of(), List.of()
+                    ));
                 }
             }
 
-            results.add(new RouteOptionDto(
-                criteria[i], titles[i],
+            RouteOptionDto option = new RouteOptionDto(
+                "", "",
                 "도보 " + Math.max(1, walkTime / 60) + "분 · 환승 " + transferCount + "회",
                 totalTime, totalDistance, walkTime, transferCount, totalShelters, legs
+            );
+
+            if (fallbackRoutes.size() < 3) {
+                fallbackRoutes.add(option);
+            }
+            if (!hasSuspendedBusLeg) {
+                activeRoutes.add(option);
+            }
+        }
+
+        List<RouteOptionDto> selected = activeRoutes.isEmpty() ? fallbackRoutes : activeRoutes;
+        List<RouteOptionDto> labeled = new ArrayList<>();
+        for (int i = 0; i < Math.min(3, selected.size()); i++) {
+            RouteOptionDto r = selected.get(i);
+            labeled.add(new RouteOptionDto(
+                TRANSIT_CRITERIA[i], TRANSIT_TITLES[i],
+                r.summaryText(), r.totalTime(), r.totalDistance(),
+                r.walkTime(), r.transferCount(), r.shelterCount(), r.legs()
             ));
         }
-        return results;
+        return labeled;
+    }
+
+    private record BusFilterResult(boolean allSuspended, String primaryBus, List<String> otherBuses) {}
+
+    private BusFilterResult filterSuspendedBuses(String startStop, JsonNode legNode,
+                                                 List<StopDto> stops, List<LatLngDto> path,
+                                                 String primaryBus, List<String> otherBuses) {
+        double[] coords = resolveBoardingCoords(legNode, stops, path);
+        if (coords == null) {
+            return new BusFilterResult(false, primaryBus, otherBuses);
+        }
+
+        List<String> candidates = new ArrayList<>();
+        candidates.add(primaryBus);
+        if (otherBuses != null) {
+            candidates.addAll(otherBuses);
+        }
+
+        try {
+            BusArrivalResponse arrivalRes = busArrivalService.getArrivals(startStop, coords[0], coords[1], candidates);
+            if (arrivalRes == null || arrivalRes.buses() == null || arrivalRes.buses().isEmpty()) {
+                return new BusFilterResult(false, primaryBus, otherBuses);
+            }
+
+            List<String> active = new ArrayList<>();
+            for (BusArrivalItemDto item : arrivalRes.buses()) {
+                if (!isBusSuspended(item)) {
+                    active.add(item.requestedName());
+                }
+            }
+
+            if (active.isEmpty()) {
+                log.info("운행종료 버스 구간 제외: stop={}, buses={}", startStop, candidates);
+                return new BusFilterResult(true, primaryBus, otherBuses);
+            }
+
+            String newPrimary = active.get(0);
+            List<String> newOthers = active.size() > 1 ? active.subList(1, active.size()) : List.of();
+            return new BusFilterResult(false, newPrimary, new ArrayList<>(newOthers));
+        } catch (Exception e) {
+            log.warn("실시간 버스 운행 상태 확인 생략 (stop={}): {}", startStop, e.getMessage());
+            return new BusFilterResult(false, primaryBus, otherBuses);
+        }
+    }
+
+    private boolean isBusSuspended(BusArrivalItemDto item) {
+        if (item == null || !item.found()) {
+            return false;
+        }
+        String m1 = item.arrivalMsg1();
+        String m2 = item.arrivalMsg2();
+        return isEndedMessage(m1) && (m2 == null || m2.isBlank() || isEndedMessage(m2));
+    }
+
+    private boolean isEndedMessage(String msg) {
+        if (msg == null) return false;
+        return msg.contains("운행종료") || msg.contains("운행중지");
+    }
+
+    private double[] resolveBoardingCoords(JsonNode legNode, List<StopDto> stops, List<LatLngDto> path) {
+        if (stops != null && !stops.isEmpty()) {
+            return new double[]{stops.get(0).lat(), stops.get(0).lng()};
+        }
+        if (path != null && !path.isEmpty()) {
+            return new double[]{path.get(0).lat(), path.get(0).lng()};
+        }
+        JsonNode start = legNode.path("start");
+        if (start.hasNonNull("lat") && start.hasNonNull("lon")) {
+            return new double[]{start.path("lat").asDouble(), start.path("lon").asDouble()};
+        }
+        return null;
+    }
+
+    private List<StopDto> parseStops(JsonNode legNode) {
+        JsonNode passStopList = legNode.path("passStopList");
+        JsonNode stationList = passStopList.path("stationList");
+        if (!stationList.isArray() || stationList.isEmpty()) {
+            stationList = passStopList.path("stations");
+        }
+        if (!stationList.isArray() || stationList.isEmpty()) {
+            return List.of();
+        }
+
+        List<StopDto> stops = new ArrayList<>();
+        int fallbackIndex = 0;
+        for (JsonNode st : stationList) {
+            String latStr = st.path("lat").asText("").trim();
+            String lonStr = st.path("lon").asText("").trim();
+            if (lonStr.isEmpty()) {
+                lonStr = st.path("lng").asText("").trim();
+            }
+            if (latStr.isEmpty() || lonStr.isEmpty()) {
+                continue;
+            }
+            try {
+                int index = st.hasNonNull("index") ? st.path("index").asInt(fallbackIndex) : fallbackIndex;
+                String id = st.path("stationID").asText(null);
+                String name = st.path("stationName").asText("");
+                double lat = Double.parseDouble(latStr);
+                double lng = Double.parseDouble(lonStr);
+
+                stops.add(new StopDto(index, id, name, lat, lng));
+                fallbackIndex++;
+            } catch (NumberFormatException ignored) {
+                // 좌표가 숫자로 변환되지 않는 항목은 제외
+            }
+        }
+        return stops;
+    }
+
+    private Integer extractRouteType(JsonNode legNode) {
+        JsonNode typeNode = legNode.get("type");
+        if (typeNode == null || typeNode.isNull()) {
+            return null;
+        }
+        if (typeNode.isInt()) {
+            return typeNode.asInt();
+        }
+        try {
+            return Integer.parseInt(typeNode.asText().trim());
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private List<String> extractOtherBusNames(String mode, JsonNode legNode, String routeName) {
+        if (!"BUS".equals(mode)) {
+            return List.of();
+        }
+
+        JsonNode laneArray = legNode.path("Lane");
+        if (!laneArray.isArray()) {
+            laneArray = legNode.path("lane");
+        }
+        if (!laneArray.isArray() || laneArray.isEmpty()) {
+            return List.of();
+        }
+
+        String primary = (routeName == null) ? "" : routeName.trim();
+        Set<String> others = new LinkedHashSet<>();
+        for (JsonNode lane : laneArray) {
+            String candidate = lane.path("route").asText("").trim();
+            if (candidate.isEmpty()) {
+                candidate = lane.path("name").asText("").trim();
+            }
+            if (!candidate.isEmpty() && !candidate.equals(primary)) {
+                others.add(candidate);
+            }
+        }
+        return new ArrayList<>(others);
     }
 
     private Shelter findBestMidpointShelter(double startLat, double startLng, double destLat, double destLng) {
@@ -232,6 +444,7 @@ public class RouteSearchService {
         if (linestring == null || linestring.isBlank()) return List.of();
         List<LatLngDto> list = new ArrayList<>();
         for (String pair : linestring.split(" ")) {
+            if (pair.isBlank()) continue;
             String[] xy = pair.split(",");
             if (xy.length == 2) {
                 list.add(new LatLngDto(Double.parseDouble(xy[1]), Double.parseDouble(xy[0])));
