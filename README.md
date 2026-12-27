@@ -177,3 +177,17 @@ shimpyogi/src/main/java/com/growthon/shimpyogi
    cd shimpyogi
    ./gradlew bootRun
    ```
+
+---
+
+## 📊 부하테스트 결과 (k6)
+
+- **테스트 대상**: `POST https://shimpyogil-api.duckdns.org/api/v1/routes/search` (`WALK`, 운영 EC2 + RDS)
+- **결론**: 서버 에러 없이 **최대 500명** 동시 접속 처리 가능, 쾌적 응답(`p95 < 2s`) 기준 **200명 이상 안정**
+
+| 구분 | 최대 동시 접속 (VUs) | 총 요청 수 | 처리량 (RPS) | 에러율 | 평균 응답 (`avg`) | `p95` 응답 | 최대 응답 (`max`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **1차 테스트** | 200명 | 5,693건 | 66.29 req/s | 0.00% | 299.14ms | **1.09s** | 1.82s |
+| **2차 테스트** | 500명 | 8,948건 | 104.13 req/s | 0.00% | 1.44s | **3.19s** | 4.46s |
+
+> 상세 테스트 스크립트 및 리포트: [`load-test/README.md`](./load-test/README.md)
